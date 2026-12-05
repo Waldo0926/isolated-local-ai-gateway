@@ -1,0 +1,34 @@
+# PyTorch + CUDA + LoRA / JupyterLab Workbench Template (20 GB VRAM workstation)
+# Strictly bound to 127.0.0.1; access over SSH port forwarding:
+#   ssh -L 8888:127.0.0.1:8888 your-gpu-host
+#
+# Requires working NVIDIA Container Toolkit (`docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`).
+
+services:
+  ml-lab:
+    container_name: personal-ml-lab
+    image: pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel
+    restart: unless-stopped
+    working_dir: /workspace
+    ports:
+      - "127.0.0.1:8888:8888"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - HF_HOME=/workspace/.cache/huggingface
+      - PIP_CACHE_DIR=/workspace/.cache/pip
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:?Set JUPYTER_TOKEN in .env}
+    volumes:
+      - ./workspace:/workspace
+    shm_size: 8g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: >
+      bash -lc "
+      pip install -q --no-input jupyterlab peft trl datasets bitsandbytes accelerate &&
+      jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --ServerApp.token=\"$$JUPYTER_TOKEN\"
+      "
