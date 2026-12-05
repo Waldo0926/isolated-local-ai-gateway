@@ -8,7 +8,7 @@
 - [x] Implement OpenAI-compatible latency benchmark CLI (`scripts/benchmark_latency.py`)
 
 ## Next
-- [ ] Run uncontended GPU latency benchmark (`qwen3:14b` vs `qwen2.5:7b`) and publish report in `docs/benchmarks/`
+- [x] Run uncontended GPU latency benchmark (`qwen3:14b` vs `qwen2.5:7b`) and publish report in [docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md)
 - [ ] Add GPU utilization gate (`nvidia-smi` check) to auto-route real-time traffic away during heavy 3D/video jobs
 - [ ] Add PyTorch / LoRA fine-tuning reproducible container template (`deploy/docker-compose.ml.yml`)
 - [ ] Add IDE integration guide (VS Code / Cursor / Codex OpenAI-compatible base URL via SSH tunnel)
