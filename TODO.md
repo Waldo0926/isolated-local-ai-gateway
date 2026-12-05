@@ -1,0 +1,14 @@
+# TODO
+
+## Completed
+- [x] Define five-boundary tenant isolation architecture (user systemd + separate model store + loopback-only ports)
+- [x] Establish 20 GB VRAM budget rule (`qwen3:14b` primary + `qwen2.5:7b` fast fallback, `KEEP_ALIVE=5m`)
+- [x] Create least-privilege reverse SSH tunnel templates (`nologin` + `Match User` + `authorized_keys restrict`)
+- [x] Implement sharded SQLite-to-Markdown RAG exporter (`scripts/export_sqlite_kb_to_markdown.py`) with unit tests
+- [x] Implement OpenAI-compatible latency benchmark CLI (`scripts/benchmark_latency.py`)
+
+## Next
+- [ ] Run uncontended GPU latency benchmark (`qwen3:14b` vs `qwen2.5:7b`) and publish report in `docs/benchmarks/`
+- [ ] Add GPU utilization gate (`nvidia-smi` check) to auto-route real-time traffic away during heavy 3D/video jobs
+- [ ] Add PyTorch / LoRA fine-tuning reproducible container template (`deploy/docker-compose.ml.yml`)
+- [ ] Add IDE integration guide (VS Code / Cursor / Codex OpenAI-compatible base URL via SSH tunnel)

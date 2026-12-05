@@ -1,0 +1,12 @@
+# Install on the hardened cloud VPS as /etc/ssh/sshd_config.d/99-restricted-tunnel.conf
+# Pair with:
+#   useradd -r -m -s /usr/sbin/nologin tunnel-svc
+# And prefix the key in /home/tunnel-svc/.ssh/authorized_keys with:
+#   restrict,port-forwarding,permitlisten="127.0.0.1:11435",permitlisten="127.0.0.1:18888"
+
+Match User tunnel-svc
+    AllowTcpForwarding remote
+    GatewayPorts no
+    PermitListen 127.0.0.1:11435 127.0.0.1:18888
+    X11Forwarding no
+    PermitTTY no

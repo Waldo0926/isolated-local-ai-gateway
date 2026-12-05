@@ -1,0 +1,12 @@
+[Unit]
+Description=Least-Privilege Reverse SSH Tunnel (Local LLM & Private Search)
+After=network-online.target ollama-isolated.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -p 2222 -i /opt/personal-ai/ssh/id_ed25519_tunnel -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -R 127.0.0.1:11435:127.0.0.1:11435 -R 127.0.0.1:18888:127.0.0.1:8888 tunnel-svc@198.51.100.10
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

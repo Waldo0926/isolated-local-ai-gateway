@@ -1,0 +1,109 @@
+# isolated-local-ai-gateway
+
+[![CI](https://github.com/Waldo0926/isolated-local-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Waldo0926/isolated-local-ai-gateway/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![GPU](https://img.shields.io/badge/GPU-20GB_VRAM_Budget-76B900?logo=nvidia&logoColor=white)
+![Security](https://img.shields.io/badge/Exposure-Loopback_Only-16a34a)
+![License](https://img.shields.io/badge/License-MIT-0ea5e9)
+
+**English** · [简体中文](README.zh-CN.md)
+
+A production-oriented reference architecture and toolkit for running an **isolated local LLM gateway and private RAG workbench on a shared single-GPU Linux workstation (20 GB VRAM)** — with zero LAN/internet exposure, dynamic VRAM reclamation for co-located 3D rendering workloads, least-privilege reverse SSH tunneling, and automated SQLite-to-Markdown knowledge base sharding.
+
+> **Sanitization notice:** All hostnames, IP addresses (`198.51.100.10`), ports, and sample records in this repository are synthetic placeholders. No private infrastructure credentials, internal topology, or production user data are committed.
+
+---
+
+## Why this project exists
+
+When sharing a single workstation GPU (e.g., an RTX 4000 Ada 20 GB) between heavy offline creative pipelines (4K Cycles 3D rendering, diffusion video restoration) and private AI/RAG services, naive deployments fail in three ways:
+
+1. **Tenant & data leakage** — Sharing one Ollama daemon or Open WebUI instance mixes private knowledge bases, chat logs, and models across workspaces.
+2. **CUDA OOM contention** — Loading an 18.5 GB MoE model leaves no headroom for a 5–9 GB 4K 3D render job.
+3. **Over-privileged tunnels** — Opening public ports or enabling global `AllowTcpForwarding yes` on a hardened cloud VPS breaks defense-in-depth.
+
+This repository packages the exact engineering solution used to solve all three cleanly.
+
+---
+
+## Key Capabilities
+
+- **Physical & Logical Isolation**: Dedicated user-level `systemd` Ollama daemon (`127.0.0.1:11435`, separate `OLLAMA_MODELS` directory) paired with an isolated Open WebUI container (`127.0.0.1:3012`). Every service binds strictly to loopback (`127.0.0.1`).
+- **Deterministic VRAM Budgeting**: Enforces `OLLAMA_KEEP_ALIVE=5m` and `OLLAMA_MAX_LOADED_MODELS=1` with a 9.3 GB primary model (`qwen3:14b`) and 4.7 GB fast fallback (`qwen2.5:7b`), guaranteeing **0 GB idle VRAM** and **~10 GB headroom** for co-located 4K 3D rendering.
+- **Least-Privilege Reverse SSH Tunnel**: Uses a dedicated `/usr/sbin/nologin` account on the remote VPS combined with `sshd_config.d` `Match User` + `authorized_keys` `restrict,port-forwarding,permitlisten` rules to expose only two loopback ports (`:11435` LLM API, `:18888` private search) without weakening global SSH hardening.
+- **Automated Knowledge Base Sharding**: `scripts/export_sqlite_kb_to_markdown.py` converts normalized SQLite Q&A, FAQ, articles, and chunked guides into size-capped (~1.8 MB) Markdown bundles optimized for Open WebUI RAG ingestion.
+- **Latency & Contention Benchmarking**: `scripts/benchmark_latency.py` measures TTFT/total latency and throughput against any OpenAI-compatible endpoint and emits a Markdown report to catch GPU contention regressions before promoting a route to production.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    subgraph VPS["Public Cloud VPS (Hardened SSH)"]
+        BOT["Bot / App Client"]
+        TUN_USER["nologin tunnel user<br/>127.0.0.1:11435 & :18888"]
+        BOT --> TUN_USER
+    end
+
+    subgraph WORKSTATION["Single-GPU Workstation (20 GB VRAM)"]
+        direction TB
+        subgraph TENANT_B["Isolated Personal Stack (127.0.0.1 only)"]
+            OLLAMA["ollama-isolated<br/>127.0.0.1:11435<br/>KEEP_ALIVE=5m"]
+            WEBUI["Private Open WebUI<br/>127.0.0.1:3012"]
+            KB["Sharded Markdown KB<br/>(SQLite Exporter)"]
+            WEBUI --> OLLAMA
+            KB -.-> WEBUI
+        end
+        subgraph OTHER["Co-located GPU Workloads"]
+            RENDER["4K 3D Rendering<br/>(5–9 GB VRAM headroom)"]
+        end
+    end
+
+    OLLAMA -- "Reverse SSH Tunnel<br/>(restrict + permitlisten)" --> TUN_USER
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md) for the full design, VRAM budget analysis, and measured contention trade-offs.
+
+---
+
+## Quick Start
+
+```bash
+# 1. Run unit tests (synthetic SQLite KB + exporter validation)
+python3 -m unittest discover -s tests -v
+
+# 2. Export a SQLite knowledge base into RAG-ready sharded Markdown
+python3 scripts/export_sqlite_kb_to_markdown.py \
+  --db ./sample_kb.sqlite \
+  --out ./out/kb
+
+# 3. Benchmark an OpenAI-compatible local gateway endpoint
+python3 scripts/benchmark_latency.py \
+  --base-url http://127.0.0.1:11435/v1 \
+  --model qwen3:14b \
+  --runs 3
+```
+
+Deployment templates live under `deploy/`:
+- `deploy/systemd/ollama-isolated.service.template`
+- `deploy/systemd/reverse-tunnel.service.template`
+- `deploy/sshd/99-restricted-tunnel.conf.template`
+- `deploy/docker-compose.webui.yml`
+
+---
+
+## Documentation
+
+| Document | English | 中文 |
+|---|---|---|
+| Overview | [README.md](README.md) | [README.zh-CN.md](README.zh-CN.md) |
+| Project Scope & Requirements | [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md) | [docs/PROJECT_SCOPE.zh-CN.md](docs/PROJECT_SCOPE.zh-CN.md) |
+| Architecture & VRAM Budget | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md) |
+| Roadmap & Progress | [TODO.md](TODO.md) | [TODO.zh-CN.md](TODO.zh-CN.md) |
+| Security & Threat Model | [SECURITY.md](SECURITY.md) | — |
+| AI Agent Guidelines | [AGENTS.md](AGENTS.md) | — |
+
+## License
+
+MIT — see [LICENSE](LICENSE).

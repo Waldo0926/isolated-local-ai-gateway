@@ -1,0 +1,18 @@
+services:
+  isolated-webui:
+    image: ghcr.io/open-webui/open-webui:v0.13.5
+    container_name: isolated-webui
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - HOST=127.0.0.1
+      - PORT=${WEBUI_PORT:-3012}
+      - OLLAMA_BASE_URL=http://127.0.0.1:${OLLAMA_PORT:-11435}
+      - ENABLE_OPENAI_API=false
+      - WEBUI_NAME=Private Knowledge AI
+      - DEFAULT_LOCALE=zh-CN
+      - RAG_EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+      - SENTENCE_TRANSFORMERS_HOME=/app/backend/data/cache/embedding/models
+      - HF_HOME=/app/backend/data/cache/embedding/models
+    volumes:
+      - ${STACK_ROOT:-./data}/open-webui:/app/backend/data
