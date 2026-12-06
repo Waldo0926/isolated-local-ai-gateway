@@ -6,17 +6,42 @@ import argparse
 import json
 import statistics
 import time
+from typing import Any
 import urllib.request
 
 
-def run_once(base_url: str, model: str, prompt: str, max_tokens: int, timeout: float) -> tuple[float, int, str]:
+def build_payload(
+    model: str,
+    prompt: str,
+    max_tokens: int,
+    reasoning_effort: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max_tokens,
+        "temperature": 0.0,
+    }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
+    return payload
+
+
+def run_once(
+    base_url: str,
+    model: str,
+    prompt: str,
+    max_tokens: int,
+    timeout: float,
+    reasoning_effort: str | None = None,
+) -> tuple[float, int, str]:
     payload = json.dumps(
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens,
-            "temperature": 0.0,
-        }
+        build_payload(
+            model=model,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+        )
     ).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/chat/completions",
@@ -41,14 +66,26 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=80)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument(
+        "--reasoning-effort",
+        default=None,
+        help="Optional reasoning_effort value to include in the chat completion JSON payload (e.g. none, low, medium, high).",
+    )
     args = parser.parse_args()
 
     latencies: list[float] = []
     tps_list: list[float] = []
-    print(f"| Run | Latency (s) | Est. Tokens | Throughput (tok/s) |")
-    print(f"| --- | ---: | ---: | ---: |")
+    print("| Run | Latency (s) | Est. Tokens | Throughput (tok/s) |")
+    print("| --- | ---: | ---: | ---: |")
     for i in range(1, args.runs + 1):
-        dt, toks, _ = run_once(args.base_url, args.model, args.prompt, args.max_tokens, args.timeout)
+        dt, toks, _ = run_once(
+            args.base_url,
+            args.model,
+            args.prompt,
+            args.max_tokens,
+            args.timeout,
+            reasoning_effort=args.reasoning_effort,
+        )
         tps = toks / dt if dt > 0 else 0.0
         latencies.append(dt)
         tps_list.append(tps)

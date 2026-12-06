@@ -15,5 +15,5 @@ jobs:
           python-version: "3.12"
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
-      - name: Syntax check scripts
-        run: python3 -m py_compile scripts/export_sqlite_kb_to_markdown.py scripts/benchmark_latency.py
+      - name: Syntax check scripts and services
+        run: python3 -m py_compile scripts/export_sqlite_kb_to_markdown.py scripts/benchmark_latency.py services/rag_gpu_server.py
