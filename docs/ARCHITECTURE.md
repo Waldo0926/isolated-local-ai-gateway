@@ -29,7 +29,7 @@ Combined with `OLLAMA_KEEP_ALIVE=5m` and `OLLAMA_MAX_LOADED_MODELS=1`, idle VRAM
 
 ## 3. On-Demand GPU RAG & ML Workbench
 
-- **GPU Embedding & Reranker (`services/rag_gpu_server.py`, `127.0.0.1:11436`)**: Hosts `BAAI/bge-m3` (`/v1/embeddings`) and `BAAI/bge-reranker-v2-m3` (`/v1/rerank`) using lazy CUDA fp16 loading plus a background idle reaper (`RAG_IDLE_UNLOAD_SECONDS=300`) and explicit `POST /unload` endpoint so VRAM always returns to 0 GB when idle.
+- **GPU + CPU-Fallback Embedding & Reranker (`services/rag_gpu_server.py`, `127.0.0.1:11436`)**: Hosts `BAAI/bge-m3` (`/v1/embeddings`) and `BAAI/bge-reranker-v2-m3` (`/v1/rerank`). Queries free VRAM via `nvidia-smi` without initializing a CUDA context (`RAG_MIN_FREE_VRAM_MIB=2800`): when VRAM is available, it lazy-loads CUDA fp16 models and unloads them after `RAG_IDLE_UNLOAD_SECONDS=300` (or via `POST /unload`); when a large LLM occupies the GPU, reranking automatically routes to a resident ONNX INT8 CPU engine (`RAG_ONNX_RERANK_PATH`) with zero VRAM allocation and automatic OOM fallback.
 - **PyTorch / LoRA Workbench (`deploy/docker-compose.ml.yml`, `127.0.0.1:8888`)**: Reproducible CUDA 12.4 container with JupyterLab, `peft`, `trl`, `datasets`, `bitsandbytes`, and `accelerate`, accessed solely via SSH port forwarding (`ssh -L 8888:127.0.0.1:8888`) with token authentication (`JUPYTER_TOKEN`).
 
 ## 4. Observed GPU Contention Lesson

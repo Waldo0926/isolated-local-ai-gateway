@@ -27,7 +27,7 @@
 
 ## 3. 按需 GPU 向量检索与 ML 实验环境
 
-- **GPU Embedding 与 Reranker（`services/rag_gpu_server.py`，`127.0.0.1:11436`）**：托管 `BAAI/bge-m3`（`/v1/embeddings`）与 `BAAI/bge-reranker-v2-m3`（`/v1/rerank`），采用 CUDA fp16 懒加载，空闲满 `RAG_IDLE_UNLOAD_SECONDS`（默认 300 秒）后自动卸载清显存，并支持主动调用 `POST /unload` 立即释放。
+- **GPU与CPU自动回落Embedding及Reranker（`services/rag_gpu_server.py`，`127.0.0.1:11436`）**：托管`BAAI/bge-m3`（`/v1/embeddings`）与`BAAI/bge-reranker-v2-m3`（`/v1/rerank`）。每次推理前先通过`nvidia-smi`检查剩余显存而不提前初始化CUDA上下文（默认阈值`RAG_MIN_FREE_VRAM_MIB=2800`）：显存充足时采用CUDA fp16懒加载并在空闲满`RAG_IDLE_UNLOAD_SECONDS`（默认300秒）或调用`POST /unload`后卸载清显存；当大模型占满显存时，重排请求自动切至常驻内存的ONNX INT8 CPU引擎（`RAG_ONNX_RERANK_PATH`），零显存占用且具备OOM自动回落保护。
 - **PyTorch / LoRA 实验环境（`deploy/docker-compose.ml.yml`，`127.0.0.1:8888`）**：基于 CUDA 12.4 的可复现容器模板，预装 JupyterLab、`peft`、`trl`、`datasets`、`bitsandbytes` 与 `accelerate`，仅通过 SSH 端口转发（`ssh -L 8888:127.0.0.1:8888`）配合 `JUPYTER_TOKEN` 访问。
 
 ## 4. 实测 GPU 争抢教训
