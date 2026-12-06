@@ -10,5 +10,5 @@
 ## 接下来
 - [x] 在空闲满血 GPU 状态下跑 `qwen3:14b` vs `qwen2.5:7b` 基准测试并发布报告至 [docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md)
 - [ ] 增加 GPU 忙碌度检测门禁（重渲染期间自动熔断实时路由）
-- [ ] 补充可复现 PyTorch / LoRA 微调容器模板（`deploy/docker-compose.ml.yml`）
+- [x] 补充可复现 PyTorch / LoRA 微调容器模板（`deploy/docker-compose.ml.yml`）
 - [ ] 补充本地 IDE（VS Code / Cursor）通过 SSH 隧道接入本地网关的实操指南
