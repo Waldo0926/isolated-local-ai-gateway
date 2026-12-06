@@ -1,79 +1,319 @@
-"""On-demand GPU Embedding (BAAI/bge-m3) + Reranker (BAAI/bge-reranker-v2-m3) microservice.
+"""On-demand GPU + CPU-Fallback Embedding (BAAI/bge-m3) & Reranker (BAAI/bge-reranker-v2-m3) microservice.
 
-Binds strictly to 127.0.0.1:11436. Loads models lazily onto CUDA (fp16) and automatically
-unloads them after IDLE_UNLOAD_SECONDS (default 300s) so shared workstation VRAM returns to 0 GB.
+Binds strictly to 127.0.0.1:11436.
+- Queries free GPU VRAM via nvidia-smi (zero CUDA context allocation) before loading onto CUDA.
+- When free VRAM >= RAG_MIN_FREE_VRAM_MIB (default 2800 MiB), loads FP16 models onto CUDA and
+  auto-unloads GPU models after IDLE_UNLOAD_SECONDS (default 300s).
+- When GPU VRAM is busy (e.g., an LLM occupies VRAM), routes reranking immediately to a
+  resident ONNX INT8 CPU engine (zero cold-start, zero VRAM usage) instead of throwing OOM 500.
 """
 from __future__ import annotations
 
 import gc
+import logging
+import math
 import os
+import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+import numpy as np
 import torch
 from fastapi import FastAPI
 from pydantic import BaseModel
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
+log = logging.getLogger("rag_gpu_server")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
 EMBED_MODEL = os.environ.get("RAG_EMBED_MODEL", "BAAI/bge-m3")
 RERANK_MODEL = os.environ.get("RAG_RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 IDLE_UNLOAD_SECONDS = int(os.environ.get("RAG_IDLE_UNLOAD_SECONDS", "300"))
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+MIN_FREE_VRAM_MIB = int(os.environ.get("RAG_MIN_FREE_VRAM_MIB", "2800"))
+ONNX_RERANK_PATH = os.environ.get(
+    "RAG_ONNX_RERANK_PATH",
+    str(Path(__file__).resolve().parent / "onnx-reranker-int8" / "model_int8.onnx"),
+)
+CPU_RERANK_WORKERS = int(os.environ.get("RAG_CPU_RERANK_WORKERS", "10"))
+CPU_RERANK_INTRA_THREADS = int(os.environ.get("RAG_CPU_RERANK_INTRA_THREADS", "2"))
+RERANK_MAX_LENGTH = int(os.environ.get("RAG_RERANK_MAX_LENGTH", "512"))
+VRAM_CACHE_SECONDS = 2.0
 
-app = FastAPI(title="Personal GPU RAG Embedding & Reranker")
 _lock = threading.Lock()
-_embedder: SentenceTransformer | None = None
-_reranker: CrossEncoder | None = None
-_last_used = 0.0
+_vram_cache: tuple[float, int | None, str | None] = (0.0, None, None)
+
+_embedder_gpu: SentenceTransformer | None = None
+_embedder_cpu: SentenceTransformer | None = None
+_reranker_gpu: CrossEncoder | None = None
+_reranker_cpu_torch: CrossEncoder | None = None
+_last_gpu_used = 0.0
+_last_cpu_embed_used = 0.0
 
 
-def _touch() -> None:
-    global _last_used
-    _last_used = time.monotonic()
+def _query_gpu_vram() -> tuple[int | None, str | None]:
+    """Query free VRAM (MiB) and GPU name via nvidia-smi without initializing a CUDA context."""
+    global _vram_cache
+    now = time.monotonic()
+    if now - _vram_cache[0] < VRAM_CACHE_SECONDS:
+        return _vram_cache[1], _vram_cache[2]
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.free,name",
+                "--format=csv,noheader,nounits",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+        ).strip()
+        first_line = out.splitlines()[0]
+        free_str, name = first_line.split(",", 1)
+        free_mib = int(float(free_str.strip()))
+        gpu_name = name.strip()
+        _vram_cache = (now, free_mib, gpu_name)
+        return free_mib, gpu_name
+    except Exception:
+        _vram_cache = (now, None, None)
+        return None, None
 
 
-def _get_embedder() -> SentenceTransformer:
-    global _embedder
-    if _embedder is None:
-        kwargs: dict[str, Any] = {"device": DEVICE}
-        if DEVICE == "cuda":
-            kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
-        _embedder = SentenceTransformer(EMBED_MODEL, **kwargs)
-    _touch()
-    return _embedder
+def _invalidate_vram_cache() -> None:
+    global _vram_cache
+    _vram_cache = (0.0, None, None)
 
 
-def _get_reranker() -> CrossEncoder:
-    global _reranker
-    if _reranker is None:
-        kwargs: dict[str, Any] = {"device": DEVICE}
-        if DEVICE == "cuda":
-            kwargs["automodel_args"] = {"torch_dtype": torch.float16}
-        _reranker = CrossEncoder(RERANK_MODEL, **kwargs)
-    _touch()
-    return _reranker
+def _has_enough_vram(min_mib: int = MIN_FREE_VRAM_MIB) -> bool:
+    free_mib, _ = _query_gpu_vram()
+    return free_mib is not None and free_mib >= min_mib
+
+
+def _unload_gpu_models_locked() -> None:
+    global _embedder_gpu, _reranker_gpu
+    had_gpu = (_embedder_gpu is not None) or (_reranker_gpu is not None)
+    _embedder_gpu = None
+    _reranker_gpu = None
+    if had_gpu:
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        _invalidate_vram_cache()
+
+
+class OnnxCpuReranker:
+    """Thread-safe single-session ONNX INT8 CPU reranker with parallel mini-batch execution."""
+
+    def __init__(self, onnx_path: str, model_name: str, workers: int, intra_threads: int) -> None:
+        import onnxruntime as ort
+        from transformers import AutoTokenizer
+
+        t0 = time.perf_counter()
+        self.onnx_path = onnx_path
+        self.workers = max(1, workers)
+        self.intra_threads = max(1, intra_threads)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = self.intra_threads
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        so.enable_cpu_mem_arena = True
+        so.enable_mem_pattern = True
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+
+        self.session = ort.InferenceSession(
+            onnx_path,
+            sess_options=so,
+            providers=["CPUExecutionProvider"],
+        )
+        self.executor = ThreadPoolExecutor(max_workers=self.workers)
+
+        # Warm up once on a tiny dummy pair so first real request has zero JIT/arena delay
+        dummy = self.tokenizer(
+            [("warmup", "warmup")],
+            padding=True,
+            truncation=True,
+            max_length=32,
+            return_tensors="np",
+        )
+        self.session.run(
+            None,
+            {
+                "input_ids": dummy["input_ids"],
+                "attention_mask": dummy["attention_mask"],
+            },
+        )
+        log.info(
+            "Loaded ONNX INT8 CPU reranker (%s) workers=%d intra=%d in %.0f ms",
+            onnx_path,
+            self.workers,
+            self.intra_threads,
+            (time.perf_counter() - t0) * 1000,
+        )
+
+    def predict(self, query: str, documents: list[str]) -> list[float]:
+        n = len(documents)
+        if n == 0:
+            return []
+        order = sorted(range(n), key=lambda i: len(documents[i]))
+        num_chunks = min(self.workers, n)
+        chunks = [
+            order[(i * n) // num_chunks : ((i + 1) * n) // num_chunks]
+            for i in range(num_chunks)
+        ]
+        chunks = [c for c in chunks if c]
+
+        # Tokenize on main thread to avoid Rust tokenizer thread-pool contention with ORT
+        encoded_chunks = [
+            (
+                c,
+                self.tokenizer(
+                    [(query, documents[i]) for i in c],
+                    padding=True,
+                    truncation=True,
+                    max_length=RERANK_MAX_LENGTH,
+                    return_tensors="np",
+                ),
+            )
+            for c in chunks
+        ]
+
+        def _infer(item: tuple[list[int], dict[str, Any]]) -> list[tuple[int, float]]:
+            idxs, enc = item
+            logits = self.session.run(
+                None,
+                {
+                    "input_ids": enc["input_ids"],
+                    "attention_mask": enc["attention_mask"],
+                },
+            )[0].reshape(-1)
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits.astype(np.float64), -60.0, 60.0)))
+            return [(idx, float(p)) for idx, p in zip(idxs, probs)]
+
+        scores = [0.0] * n
+        if len(encoded_chunks) == 1:
+            for idx, score in _infer(encoded_chunks[0]):
+                scores[idx] = score
+        else:
+            for part in self.executor.map(_infer, encoded_chunks):
+                for idx, score in part:
+                    scores[idx] = score
+        return scores
+
+
+_reranker_cpu_onnx: OnnxCpuReranker | None = None
+_reranker_cpu_lock = threading.Lock()
+
+
+def _init_cpu_onnx_reranker() -> OnnxCpuReranker | None:
+    global _reranker_cpu_onnx
+    if _reranker_cpu_onnx is not None:
+        return _reranker_cpu_onnx
+    with _reranker_cpu_lock:
+        if _reranker_cpu_onnx is not None:
+            return _reranker_cpu_onnx
+        if os.path.isfile(ONNX_RERANK_PATH):
+            try:
+                _reranker_cpu_onnx = OnnxCpuReranker(
+                    ONNX_RERANK_PATH,
+                    RERANK_MODEL,
+                    CPU_RERANK_WORKERS,
+                    CPU_RERANK_INTRA_THREADS,
+                )
+            except Exception as exc:
+                log.warning("Failed to initialize ONNX INT8 CPU reranker: %s", exc)
+                _reranker_cpu_onnx = None
+        return _reranker_cpu_onnx
+
+
+def _get_reranker_cpu_torch_locked() -> CrossEncoder:
+    global _reranker_cpu_torch
+    if _reranker_cpu_torch is None:
+        log.info("Loading PyTorch CPU CrossEncoder fallback: %s", RERANK_MODEL)
+        _reranker_cpu_torch = CrossEncoder(RERANK_MODEL, device="cpu")
+    return _reranker_cpu_torch
+
+
+def _get_reranker_gpu_locked() -> CrossEncoder:
+    global _reranker_gpu, _last_gpu_used
+    if _reranker_gpu is None:
+        log.info("Loading CUDA FP16 CrossEncoder: %s", RERANK_MODEL)
+        _reranker_gpu = CrossEncoder(
+            RERANK_MODEL,
+            device="cuda",
+            automodel_args={"torch_dtype": torch.float16},
+            max_length=RERANK_MAX_LENGTH,
+        )
+        _invalidate_vram_cache()
+    _last_gpu_used = time.monotonic()
+    return _reranker_gpu
+
+
+def _get_embedder_gpu_locked() -> SentenceTransformer:
+    global _embedder_gpu, _last_gpu_used
+    if _embedder_gpu is None:
+        log.info("Loading CUDA FP16 SentenceTransformer: %s", EMBED_MODEL)
+        _embedder_gpu = SentenceTransformer(
+            EMBED_MODEL,
+            device="cuda",
+            model_kwargs={"torch_dtype": torch.float16},
+        )
+        _invalidate_vram_cache()
+    _last_gpu_used = time.monotonic()
+    return _embedder_gpu
+
+
+def _get_embedder_cpu_locked() -> SentenceTransformer:
+    global _embedder_cpu, _last_cpu_embed_used
+    if _embedder_cpu is None:
+        log.info("Loading CPU SentenceTransformer fallback: %s", EMBED_MODEL)
+        _embedder_cpu = SentenceTransformer(EMBED_MODEL, device="cpu")
+    _last_cpu_embed_used = time.monotonic()
+    return _embedder_cpu
 
 
 def _unload_if_idle() -> None:
-    global _embedder, _reranker
+    global _embedder_cpu
     while True:
         time.sleep(30)
+        now = time.monotonic()
         with _lock:
-            if (_embedder is not None or _reranker is not None) and (time.monotonic() - _last_used) >= IDLE_UNLOAD_SECONDS:
-                _embedder = None
-                _reranker = None
+            if (_embedder_gpu is not None or _reranker_gpu is not None) and (
+                now - _last_gpu_used
+            ) >= IDLE_UNLOAD_SECONDS:
+                log.info("Auto-unloading idle GPU models after %ds", IDLE_UNLOAD_SECONDS)
+                _unload_gpu_models_locked()
+            if _embedder_cpu is not None and (now - _last_cpu_embed_used) >= IDLE_UNLOAD_SECONDS:
+                log.info("Auto-unloading idle CPU embedder after %ds", IDLE_UNLOAD_SECONDS)
+                _embedder_cpu = None
                 gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
 
 
-threading.Thread(target=_unload_if_idle, daemon=True).start()
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Preload resident ONNX INT8 CPU reranker so CPU fallback has zero cold-start penalty
+    _init_cpu_onnx_reranker()
+    threading.Thread(target=_unload_if_idle, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Personal GPU RAG Embedding & Reranker", lifespan=lifespan)
 
 
 class EmbedRequest(BaseModel):
     input: str | list[str]
     model: str = EMBED_MODEL
+    force_device: str | None = None
 
 
 class RerankRequest(BaseModel):
@@ -81,18 +321,28 @@ class RerankRequest(BaseModel):
     documents: list[str]
     top_n: int | None = None
     model: str = RERANK_MODEL
+    force_device: str | None = None
 
 
 @app.get("/health")
 def health() -> dict[str, Any]:
+    free_mib, gpu_name = _query_gpu_vram()
+    gpu_ready = _reranker_gpu is not None or (
+        free_mib is not None and free_mib >= MIN_FREE_VRAM_MIB
+    )
     return {
         "status": "ok",
-        "device": DEVICE,
-        "gpu": torch.cuda.get_device_name(0) if DEVICE == "cuda" else None,
+        "device": "cuda" if gpu_ready else "cpu",
+        "gpu": gpu_name,
+        "free_vram_mib": free_mib,
+        "min_free_vram_mib": MIN_FREE_VRAM_MIB,
         "embed_model": EMBED_MODEL,
         "rerank_model": RERANK_MODEL,
-        "embed_loaded": _embedder is not None,
-        "rerank_loaded": _reranker is not None,
+        "embed_loaded": _embedder_gpu is not None,
+        "embed_cpu_loaded": _embedder_cpu is not None,
+        "rerank_loaded": _reranker_gpu is not None,
+        "rerank_cpu_ready": _reranker_cpu_onnx is not None,
+        "rerank_cpu_backend": "onnx-int8" if _reranker_cpu_onnx is not None else "torch-cpu",
         "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
     }
 
@@ -100,38 +350,118 @@ def health() -> dict[str, Any]:
 @app.post("/v1/embeddings")
 def embeddings(req: EmbedRequest) -> dict[str, Any]:
     texts = [req.input] if isinstance(req.input, str) else req.input
+    device_used = "cpu"
     with _lock:
-        model = _get_embedder()
-        vecs = model.encode(texts, normalize_embeddings=True, batch_size=32, show_progress_bar=False)
-    data = [{"object": "embedding", "index": i, "embedding": v.tolist()} for i, v in enumerate(vecs)]
-    return {"object": "list", "model": EMBED_MODEL, "data": data}
+        use_gpu = (
+            req.force_device != "cpu"
+            and (_embedder_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB))
+        )
+        if use_gpu:
+            try:
+                model = _get_embedder_gpu_locked()
+                vecs = model.encode(
+                    texts,
+                    normalize_embeddings=True,
+                    batch_size=32,
+                    show_progress_bar=False,
+                )
+                device_used = "cuda"
+            except (torch.OutOfMemoryError, RuntimeError) as exc:
+                log.warning("CUDA embedding failed (%s); falling back to CPU", exc)
+                _unload_gpu_models_locked()
+                model = _get_embedder_cpu_locked()
+                vecs = model.encode(
+                    texts,
+                    normalize_embeddings=True,
+                    batch_size=16,
+                    show_progress_bar=False,
+                )
+        else:
+            model = _get_embedder_cpu_locked()
+            vecs = model.encode(
+                texts,
+                normalize_embeddings=True,
+                batch_size=16,
+                show_progress_bar=False,
+            )
+    data = [
+        {"object": "embedding", "index": i, "embedding": v.tolist()}
+        for i, v in enumerate(vecs)
+    ]
+    return {"object": "list", "model": EMBED_MODEL, "device": device_used, "data": data}
+
+
+def _rerank_cpu(query: str, documents: list[str]) -> tuple[list[float], str]:
+    onnx_engine = _init_cpu_onnx_reranker()
+    if onnx_engine is not None:
+        return onnx_engine.predict(query, documents), "onnx-int8"
+    with _lock:
+        model = _get_reranker_cpu_torch_locked()
+        raw = model.predict(
+            [(query, d) for d in documents],
+            batch_size=16,
+            show_progress_bar=False,
+            activation_fn=torch.nn.Sigmoid(),
+        )
+    return [float(s) for s in raw], "torch-cpu"
 
 
 @app.post("/v1/rerank")
 def rerank(req: RerankRequest) -> dict[str, Any]:
     if not req.documents:
-        return {"model": RERANK_MODEL, "results": []}
-    pairs = [(req.query, doc) for doc in req.documents]
-    with _lock:
-        model = _get_reranker()
-        scores = model.predict(pairs, batch_size=32, show_progress_bar=False)
+        return {"model": RERANK_MODEL, "device": "none", "results": []}
+
+    scores: list[float] | None = None
+    device_used = "cpu"
+    backend = "onnx-int8"
+
+    want_gpu = req.force_device != "cpu" and (
+        _reranker_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB)
+    )
+
+    if want_gpu:
+        with _lock:
+            if _reranker_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB):
+                try:
+                    model = _get_reranker_gpu_locked()
+                    raw = model.predict(
+                        [(req.query, doc) for doc in req.documents],
+                        batch_size=32,
+                        show_progress_bar=False,
+                        activation_fn=torch.nn.Sigmoid(),
+                    )
+                    scores = [float(s) for s in raw]
+                    device_used = "cuda"
+                    backend = "torch-fp16"
+                except (torch.OutOfMemoryError, RuntimeError) as exc:
+                    log.warning("CUDA rerank failed (%s); falling back to CPU", exc)
+                    _unload_gpu_models_locked()
+
+    if scores is None:
+        scores, backend = _rerank_cpu(req.query, req.documents)
+        device_used = "cpu"
+
     items = [
-        {"index": i, "relevance_score": float(s)}
+        {"index": i, "relevance_score": (0.0 if math.isnan(s) else float(s))}
         for i, s in enumerate(scores)
     ]
     items.sort(key=lambda x: x["relevance_score"], reverse=True)
-    if req.top_n is not None:
+    if req.top_n is not None and req.top_n > 0:
         items = items[: req.top_n]
-    return {"model": RERANK_MODEL, "results": items}
+    return {
+        "model": RERANK_MODEL,
+        "device": device_used,
+        "backend": backend,
+        "results": items,
+    }
 
 
 @app.post("/unload")
 def unload() -> dict[str, str]:
-    global _embedder, _reranker
+    global _embedder_cpu, _reranker_cpu_torch
     with _lock:
-        _embedder = None
-        _reranker = None
+        _unload_gpu_models_locked()
+        _embedder_cpu = None
+        _reranker_cpu_torch = None
         gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
     return {"status": "unloaded"}
