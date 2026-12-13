@@ -39,6 +39,36 @@
 
 完整表格和配对McNemar检验数据见[docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md)。
 
+## 架构
+
+```mermaid
+flowchart LR
+    subgraph VPS["云端 VPS（SSH 加固）"]
+        BOT["Bot / 应用客户端"]
+        TUN_USER["nologin 隧道账号<br/>127.0.0.1:11435 与 :18888"]
+        BOT --> TUN_USER
+    end
+
+    subgraph WORKSTATION["共享 Linux 工作站（20 GB 显存）"]
+        direction TB
+        subgraph STACK["隔离个人栈（仅监听 127.0.0.1）"]
+            OLLAMA["ollama-isolated<br/>127.0.0.1:11435<br/>KEEP_ALIVE=5m"]
+            RAG["rag_gpu_server.py<br/>127.0.0.1:11436<br/>显存门控 + ONNX CPU 回退"]
+            WEBUI["私有 Open WebUI<br/>127.0.0.1:3012"]
+            MLLAB["PyTorch / JupyterLab<br/>127.0.0.1:8888"]
+            KB["分片 Markdown 知识库<br/>（SQLite 导出）"]
+            WEBUI --> OLLAMA
+            WEBUI -.-> RAG
+            KB -.-> WEBUI
+        end
+        subgraph OTHER["同机其他 GPU 任务"]
+            RENDER["4K 3D 渲染与视频处理<br/>（占 5 至 9 GB 显存）"]
+        end
+    end
+
+    OLLAMA -- "反向 SSH 隧道<br/>（restrict + permitlisten）" --> TUN_USER
+```
+
 ## 快速开始
 
 ```bash

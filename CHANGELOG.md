@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14
+
+- Added the localized Mermaid architecture diagram section (`## 架构`) to `README.zh-CN.md` for full structural parity with `README.md`.
+- 在 `README.zh-CN.md` 补全 `## 架构` 中文 Mermaid 架构图，与 `README.md` 章节结构保持一致。
+
 ## 2026-12-13
 
 - Added optional Bearer token authentication (`RAG_AUTH_TOKEN`, `RAG_AUTO_TOKEN=1`) and atomic `0600` local service discovery JSON (`RAG_DISCOVERY_FILE`) with `PID` liveness checks (`read_discovery_file()`, `remove_discovery_file()`) to `services/rag_gpu_server.py` while keeping `/health` unauthenticated without exposing tokens.
