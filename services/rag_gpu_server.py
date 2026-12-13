@@ -10,14 +10,19 @@ Binds strictly to 127.0.0.1:11436.
 from __future__ import annotations
 
 import gc
+import hmac
+import json
 import logging
 import math
 import os
+import secrets
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +49,103 @@ CPU_RERANK_WORKERS = int(os.environ.get("RAG_CPU_RERANK_WORKERS", "10"))
 CPU_RERANK_INTRA_THREADS = int(os.environ.get("RAG_CPU_RERANK_INTRA_THREADS", "2"))
 RERANK_MAX_LENGTH = int(os.environ.get("RAG_RERANK_MAX_LENGTH", "512"))
 VRAM_CACHE_SECONDS = 2.0
+AUTH_TOKEN = os.environ.get("RAG_AUTH_TOKEN", "").strip()
+AUTO_TOKEN = os.environ.get("RAG_AUTO_TOKEN", "0").strip() == "1"
+DISCOVERY_FILE = os.environ.get("RAG_DISCOVERY_FILE", "").strip()
+DISCOVERY_HOST = os.environ.get("RAG_HOST", "127.0.0.1").strip()
+DISCOVERY_PORT = int(os.environ.get("RAG_PORT", "11436"))
+
+
+def resolve_auth_token(
+    configured: str | None = None,
+    auto_token: bool | None = None,
+) -> str:
+    """Return the configured Bearer token, or mint one when auto_token is enabled."""
+    token = (AUTH_TOKEN if configured is None else configured).strip()
+    if token:
+        return token
+    use_auto = AUTO_TOKEN if auto_token is None else auto_token
+    return secrets.token_urlsafe(24) if use_auto else ""
+
+
+def is_bearer_authorized(auth_header: str | None, active_token: str) -> bool:
+    """Verify an Authorization: Bearer header against active_token in constant time."""
+    if not active_token:
+        return True
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return False
+    supplied = auth_header[7:].strip()
+    return bool(supplied) and hmac.compare_digest(supplied, active_token)
+
+
+def write_discovery_file(
+    path: Path,
+    *,
+    host: str,
+    port: int,
+    token: str,
+    pid: int | None = None,
+) -> Path:
+    """Atomically write a 0600 local service discovery JSON file."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "pid": os.getpid() if pid is None else pid,
+        "host": host,
+        "port": port,
+        "token": token,
+        "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp_name, target)
+        os.chmod(target, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def read_discovery_file(path: Path) -> dict[str, Any]:
+    """Read discovery JSON and confirm the recorded PID is alive before returning it."""
+    target = Path(path)
+    if not target.is_file():
+        raise RuntimeError(f"Discovery file not found: {target}")
+    info = json.loads(target.read_text(encoding="utf-8"))
+    pid = int(info.get("pid", 0))
+    if pid <= 0:
+        raise RuntimeError(f"Invalid discovery PID in {target}")
+    try:
+        os.kill(pid, 0)
+    except OSError as exc:
+        raise RuntimeError(f"Service PID {pid} is not running; remove stale discovery file.") from exc
+    return info
+
+
+def remove_discovery_file(path: Path, *, expected_pid: int | None = None) -> bool:
+    """Remove discovery file only when it still belongs to expected_pid."""
+    target = Path(path)
+    if not target.is_file():
+        return False
+    if expected_pid is not None:
+        try:
+            info = json.loads(target.read_text(encoding="utf-8"))
+            if int(info.get("pid", 0)) != expected_pid:
+                return False
+        except Exception:
+            return False
+    try:
+        target.unlink()
+        return True
+    except OSError:
+        return False
 
 _lock = threading.Lock()
 _vram_cache: tuple[float, int | None, str | None] = (0.0, None, None)
@@ -299,15 +401,42 @@ def _unload_if_idle() -> None:
                 gc.collect()
 
 
+_ACTIVE_TOKEN = resolve_auth_token()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _ACTIVE_TOKEN
+    _ACTIVE_TOKEN = resolve_auth_token()
+    discovery_path = Path(DISCOVERY_FILE) if DISCOVERY_FILE else None
+    if discovery_path is not None:
+        write_discovery_file(
+            discovery_path,
+            host=DISCOVERY_HOST,
+            port=DISCOVERY_PORT,
+            token=_ACTIVE_TOKEN,
+        )
     # Preload resident ONNX INT8 CPU reranker so CPU fallback has zero cold-start penalty
     _init_cpu_onnx_reranker()
     threading.Thread(target=_unload_if_idle, daemon=True).start()
-    yield
+    try:
+        yield
+    finally:
+        if discovery_path is not None:
+            remove_discovery_file(discovery_path, expected_pid=os.getpid())
 
 
 app = FastAPI(title="Personal GPU RAG Embedding & Reranker", lifespan=lifespan)
+
+if hasattr(app, "middleware"):
+    from fastapi.responses import JSONResponse
+
+    @app.middleware("http")
+    async def _bearer_auth_middleware(request, call_next):
+        if request.url.path != "/health" and _ACTIVE_TOKEN:
+            if not is_bearer_authorized(request.headers.get("authorization"), _ACTIVE_TOKEN):
+                return JSONResponse(status_code=401, content={"error": "unauthorized"})
+        return await call_next(request)
 
 
 class EmbedRequest(BaseModel):
@@ -344,6 +473,7 @@ def health() -> dict[str, Any]:
         "rerank_cpu_ready": _reranker_cpu_onnx is not None,
         "rerank_cpu_backend": "onnx-int8" if _reranker_cpu_onnx is not None else "torch-cpu",
         "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
+        "auth_enabled": bool(_ACTIVE_TOKEN),
     }
 
 

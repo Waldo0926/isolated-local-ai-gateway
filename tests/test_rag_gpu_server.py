@@ -1,6 +1,10 @@
 import importlib.util
+import json
 import math
+import os
+import stat
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -285,6 +289,54 @@ class TestRagGpuServer(unittest.TestCase):
         self.assertGreater(scores[0], 0.99)
         self.assertLess(scores[1], 0.01)
         self.assertAlmostEqual(scores[2], 0.5, places=6)
+
+    def test_auth_token_resolution_and_bearer_verification(self) -> None:
+        self.assertEqual(self.mod.resolve_auth_token("", False), "")
+        auto = self.mod.resolve_auth_token("", True)
+        self.assertTrue(len(auto) >= 20)
+        self.assertEqual(self.mod.resolve_auth_token("fixed-secret", True), "fixed-secret")
+
+        self.assertTrue(self.mod.is_bearer_authorized(None, ""))
+        self.assertFalse(self.mod.is_bearer_authorized(None, "secret-123"))
+        self.assertFalse(self.mod.is_bearer_authorized("Basic abc", "secret-123"))
+        self.assertFalse(self.mod.is_bearer_authorized("Bearer wrong", "secret-123"))
+        self.assertTrue(self.mod.is_bearer_authorized("Bearer secret-123", "secret-123"))
+
+        self.mod._ACTIVE_TOKEN = "secret-123"
+        with mock.patch.object(self.mod, "_query_gpu_vram", return_value=(6000, "RTX 4000 Ada")):
+            health_payload = self.mod.health()
+        self.assertTrue(health_payload["auth_enabled"])
+        self.assertNotIn("secret-123", json.dumps(health_payload))
+
+    def test_discovery_file_permissions_pid_liveness_and_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            disc = Path(td) / "rag_server.json"
+            self.mod.write_discovery_file(
+                disc,
+                host="127.0.0.1",
+                port=11436,
+                token="tok-abc",
+                pid=os.getpid(),
+            )
+            mode = stat.S_IMODE(disc.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            loaded = self.mod.read_discovery_file(disc)
+            self.assertEqual(loaded["host"], "127.0.0.1")
+            self.assertEqual(loaded["port"], 11436)
+            self.assertEqual(loaded["token"], "tok-abc")
+
+            # Cleanup ignores another PID's file, removes own PID's file.
+            self.assertFalse(self.mod.remove_discovery_file(disc, expected_pid=os.getpid() + 99999))
+            self.assertTrue(disc.exists())
+            self.assertTrue(self.mod.remove_discovery_file(disc, expected_pid=os.getpid()))
+            self.assertFalse(disc.exists())
+
+            # Dead PID is rejected rather than trusted blindly.
+            self.mod.write_discovery_file(disc, host="127.0.0.1", port=11436, token="tok", pid=999999)
+            with mock.patch.object(self.mod.os, "kill", side_effect=ProcessLookupError("no such process")):
+                with self.assertRaises(RuntimeError):
+                    self.mod.read_discovery_file(disc)
 
 
 if __name__ == "__main__":

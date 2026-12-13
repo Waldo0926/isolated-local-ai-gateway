@@ -23,7 +23,7 @@
 ## 仓库内容
 
 - **仅监听回环的部署模板（`deploy/`）**：用户级`systemd`独立Ollama服务（`127.0.0.1:11435`，独立`OLLAMA_MODELS`目录，`OLLAMA_KEEP_ALIVE=5m`，`OLLAMA_MAX_LOADED_MODELS=1`）、反向SSH隧道服务、VPS侧`sshd_config.d` `Match User`白名单配置（仅放行`:11435`和`:18888`）、独立Open WebUI Compose（`127.0.0.1:3012`）与PyTorch/JupyterLab实验容器模板（`127.0.0.1:8888`）。
-- **带显存门控与CPU回退的RAG服务（`services/rag_gpu_server.py`）**：监听`127.0.0.1:11436`，提供`/v1/embeddings`（`BAAI/bge-m3`）、`/v1/rerank`（`BAAI/bge-reranker-v2-m3`）、`/health`和`/unload`。加载CUDA模型前先用`nvidia-smi`查剩余显存，低于`RAG_MIN_FREE_VRAM_MIB`（默认2800 MiB）或发生CUDA OOM时，重排直接走常驻ONNX INT8 CPU引擎（不可用时退回PyTorch CPU），GPU模型空闲300秒后自动卸载。
+- **带显存门控与CPU回退的RAG服务（`services/rag_gpu_server.py`）**：监听`127.0.0.1:11436`，提供`/v1/embeddings`（`BAAI/bge-m3`）、`/v1/rerank`（`BAAI/bge-reranker-v2-m3`）、`/health`和`/unload`。加载CUDA模型前先用`nvidia-smi`查剩余显存，低于`RAG_MIN_FREE_VRAM_MIB`（默认2800 MiB）或发生CUDA OOM时，重排直接走常驻ONNX INT8 CPU引擎（不可用时退回PyTorch CPU），GPU模型空闲300秒后自动卸载。可选开启`RAG_AUTH_TOKEN` / `RAG_AUTO_TOKEN=1`的Bearer鉴权以及`0600`权限本地发现文件（`RAG_DISCOVERY_FILE`，附带`PID`存活校验`read_discovery_file()`）。
 - **SQLite知识库分片导出脚本（`scripts/export_sqlite_kb_to_markdown.py`）**：将问答库、文章、FAQ和指南分段按来源整理并切分为约1.8MB一份的Markdown文件，供Open WebUI导入。
 - **延迟与吞吐测试脚本（`scripts/benchmark_latency.py`）**：对任意OpenAI兼容`/v1/chat/completions`接口执行多轮采样（支持`--reasoning-effort`），输出Markdown统计表。
 - **RTX 4000 Ada 20GB实测报告（[docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md)）**：记录11个本地模型在空闲吞吐、200题RAG评测（含配对McNemar检验）、8段官方指南翻译以及4K任务争卡场景下的实测数据。

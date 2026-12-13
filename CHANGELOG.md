@@ -1,0 +1,7 @@
+# Changelog
+
+## 2026-12-13
+
+- Added optional Bearer token authentication (`RAG_AUTH_TOKEN`, `RAG_AUTO_TOKEN=1`) and atomic `0600` local service discovery JSON (`RAG_DISCOVERY_FILE`) with `PID` liveness checks (`read_discovery_file()`, `remove_discovery_file()`) to `services/rag_gpu_server.py` while keeping `/health` unauthenticated without exposing tokens.
+- Added unit tests in `tests/test_rag_gpu_server.py` and updated `.env.example`, `README*.md`, `TODO*.md`, and `docs/ARCHITECTURE*.md`.
+- 为`services/rag_gpu_server.py`新增可选Bearer鉴权（`RAG_AUTH_TOKEN`、`RAG_AUTO_TOKEN=1`）与`0600`权限本地服务发现文件（`RAG_DISCOVERY_FILE`，含`PID`存活校验`read_discovery_file()`与清理`remove_discovery_file()`），`/health`接口保持可读且不泄露Token；同步补充单元测试与中英文文档。
