@@ -41,6 +41,12 @@ EMBED_MODEL = os.environ.get("RAG_EMBED_MODEL", "BAAI/bge-m3")
 RERANK_MODEL = os.environ.get("RAG_RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 IDLE_UNLOAD_SECONDS = int(os.environ.get("RAG_IDLE_UNLOAD_SECONDS", "300"))
 MIN_FREE_VRAM_MIB = int(os.environ.get("RAG_MIN_FREE_VRAM_MIB", "2800"))
+MAX_GPU_UTIL_PCT = int(os.environ.get("RAG_MAX_GPU_UTIL_PCT", "85"))
+BUSY_PROCESS_PATTERNS = tuple(
+    p.strip().lower()
+    for p in os.environ.get("RAG_BUSY_PROCESSES", "blender,ffmpeg,comfyui,flashvsr,seedvr").split(",")
+    if p.strip()
+)
 ONNX_RERANK_PATH = os.environ.get(
     "RAG_ONNX_RERANK_PATH",
     str(Path(__file__).resolve().parent / "onnx-reranker-int8" / "model_int8.onnx"),
@@ -149,6 +155,7 @@ def remove_discovery_file(path: Path, *, expected_pid: int | None = None) -> boo
 
 _lock = threading.Lock()
 _vram_cache: tuple[float, int | None, str | None] = (0.0, None, None)
+_activity_cache: tuple[float, int | None, tuple[str, ...]] = (0.0, None, ())
 
 _embedder_gpu: SentenceTransformer | None = None
 _embedder_cpu: SentenceTransformer | None = None
@@ -187,13 +194,75 @@ def _query_gpu_vram() -> tuple[int | None, str | None]:
 
 
 def _invalidate_vram_cache() -> None:
-    global _vram_cache
+    global _vram_cache, _activity_cache
     _vram_cache = (0.0, None, None)
+    _activity_cache = (0.0, None, ())
+
+
+def _query_gpu_activity() -> tuple[int | None, tuple[str, ...]]:
+    """Query GPU utilization %% and compute app names without allocating CUDA memory."""
+    global _activity_cache
+    now = time.monotonic()
+    if now - _activity_cache[0] < VRAM_CACHE_SECONDS:
+        return _activity_cache[1], _activity_cache[2]
+
+    util_pct: int | None = None
+    procs: list[str] = []
+    try:
+        util_out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+        ).strip()
+        if util_out:
+            util_pct = int(float(util_out.splitlines()[0].strip()))
+    except Exception:
+        util_pct = None
+
+    try:
+        proc_out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-compute-apps=process_name",
+                "--format=csv,noheader",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+        ).strip()
+        for line in proc_out.splitlines():
+            clean = line.strip()
+            if clean and clean.lower() not in {"[not supported]", "no running processes found"}:
+                procs.append(clean)
+    except Exception:
+        procs = []
+
+    _activity_cache = (now, util_pct, tuple(procs))
+    return _activity_cache[1], _activity_cache[2]
 
 
 def _has_enough_vram(min_mib: int = MIN_FREE_VRAM_MIB) -> bool:
     free_mib, _ = _query_gpu_vram()
     return free_mib is not None and free_mib >= min_mib
+
+
+def _gpu_is_clear(min_mib: int = MIN_FREE_VRAM_MIB) -> tuple[bool, str]:
+    """Return whether CUDA execution is clear given VRAM headroom, GPU util, and active render jobs."""
+    if not _has_enough_vram(min_mib):
+        return False, "insufficient_vram"
+    util_pct, procs = _query_gpu_activity()
+    if util_pct is not None and util_pct > MAX_GPU_UTIL_PCT:
+        return False, f"gpu_util_{util_pct}_pct"
+    for proc in procs:
+        lowered = proc.lower()
+        if any(pat in lowered for pat in BUSY_PROCESS_PATTERNS):
+            return False, f"busy_process:{proc}"
+    return True, "ok"
 
 
 def _unload_gpu_models_locked() -> None:
@@ -456,15 +525,19 @@ class RerankRequest(BaseModel):
 @app.get("/health")
 def health() -> dict[str, Any]:
     free_mib, gpu_name = _query_gpu_vram()
-    gpu_ready = _reranker_gpu is not None or (
-        free_mib is not None and free_mib >= MIN_FREE_VRAM_MIB
-    )
+    util_pct, procs = _query_gpu_activity()
+    gpu_clear, gate_reason = _gpu_is_clear(MIN_FREE_VRAM_MIB)
+    gpu_ready = _reranker_gpu is not None or gpu_clear
     return {
         "status": "ok",
         "device": "cuda" if gpu_ready else "cpu",
         "gpu": gpu_name,
         "free_vram_mib": free_mib,
         "min_free_vram_mib": MIN_FREE_VRAM_MIB,
+        "gpu_util_pct": util_pct,
+        "max_gpu_util_pct": MAX_GPU_UTIL_PCT,
+        "busy_processes": list(procs),
+        "gpu_gate_reason": gate_reason,
         "embed_model": EMBED_MODEL,
         "rerank_model": RERANK_MODEL,
         "embed_loaded": _embedder_gpu is not None,
@@ -484,7 +557,7 @@ def embeddings(req: EmbedRequest) -> dict[str, Any]:
     with _lock:
         use_gpu = (
             req.force_device != "cpu"
-            and (_embedder_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB))
+            and (_embedder_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0])
         )
         if use_gpu:
             try:
@@ -546,12 +619,12 @@ def rerank(req: RerankRequest) -> dict[str, Any]:
     backend = "onnx-int8"
 
     want_gpu = req.force_device != "cpu" and (
-        _reranker_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB)
+        _reranker_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0]
     )
 
     if want_gpu:
         with _lock:
-            if _reranker_gpu is not None or _has_enough_vram(MIN_FREE_VRAM_MIB):
+            if _reranker_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0]:
                 try:
                     model = _get_reranker_gpu_locked()
                     raw = model.predict(

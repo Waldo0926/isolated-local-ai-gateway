@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- Added `scripts/gpu_utilization_gate.py` and wired GPU utilization / active render-process gating (`RAG_MAX_GPU_UTIL_PCT`, `RAG_BUSY_PROCESSES`) into `services/rag_gpu_server.py`, plus bilingual IDE integration guides (`docs/IDE_INTEGRATION.md`, `docs/IDE_INTEGRATION.zh-CN.md`), unit tests (`tests/test_gpu_utilization_gate.py`), and synchronized `TODO*.md` / `README*.md`.
+- 新增`scripts/gpu_utilization_gate.py`，并在`services/rag_gpu_server.py`中集成GPU利用率与重负载进程门控（`RAG_MAX_GPU_UTIL_PCT`、`RAG_BUSY_PROCESSES`），补充中英文IDE接入指南（`docs/IDE_INTEGRATION.md`、`docs/IDE_INTEGRATION.zh-CN.md`）与单元测试，并同步更新`TODO*.md`与`README*.md`。
 - CI now type checks `scripts/` and `services/` with mypy 2.4.1 (`mypy.ini`, `check_untyped_defs`). No code changes were needed.
 - CI 新增 mypy 2.4.1 类型检查（`mypy.ini`，开启 `check_untyped_defs`），覆盖 `scripts/` 和 `services/`，现有代码无需改动。
 

@@ -338,6 +338,19 @@ class TestRagGpuServer(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.mod.read_discovery_file(disc)
 
+    def test_gpu_gate_blocks_cuda_during_heavy_render_even_with_vram(self) -> None:
+        with (
+            mock.patch.object(self.mod, "_query_gpu_vram", return_value=(12000, "RTX 4000 Ada")),
+            mock.patch.object(self.mod, "_query_gpu_activity", return_value=(92, ("blender",))),
+        ):
+            clear, reason = self.mod._gpu_is_clear(2800)
+            payload = self.mod.health()
+
+        self.assertFalse(clear)
+        self.assertIn("gpu_util_92_pct", reason)
+        self.assertEqual(payload["device"], "cpu")
+        self.assertEqual(payload["busy_processes"], ["blender"])
+
 
 if __name__ == "__main__":
     unittest.main()

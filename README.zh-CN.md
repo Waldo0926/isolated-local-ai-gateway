@@ -26,6 +26,8 @@
 - **带显存门控与CPU回退的RAG服务（`services/rag_gpu_server.py`）**：监听`127.0.0.1:11436`，提供`/v1/embeddings`（`BAAI/bge-m3`）、`/v1/rerank`（`BAAI/bge-reranker-v2-m3`）、`/health`和`/unload`。加载CUDA模型前先用`nvidia-smi`查剩余显存，低于`RAG_MIN_FREE_VRAM_MIB`（默认2800 MiB）或发生CUDA OOM时，重排直接走常驻ONNX INT8 CPU引擎（不可用时退回PyTorch CPU），GPU模型空闲300秒后自动卸载。可选开启`RAG_AUTH_TOKEN` / `RAG_AUTO_TOKEN=1`的Bearer鉴权以及`0600`权限本地发现文件（`RAG_DISCOVERY_FILE`，附带`PID`存活校验`read_discovery_file()`）。
 - **SQLite知识库分片导出脚本（`scripts/export_sqlite_kb_to_markdown.py`）**：将问答库、文章、FAQ和指南分段按来源整理并切分为约1.8MB一份的Markdown文件，供Open WebUI导入。
 - **延迟与吞吐测试脚本（`scripts/benchmark_latency.py`）**：对任意OpenAI兼容`/v1/chat/completions`接口执行多轮采样（支持`--reasoning-effort`），输出Markdown统计表。
+- **GPU忙碌度门禁脚本（`scripts/gpu_utilization_gate.py`）**：通过`nvidia-smi`读取GPU利用率、剩余显存与活跃计算进程（`blender`、`ffmpeg`、`comfyui`、`flashvsr`、`seedvr`），遇到争卡时将路由切至`fallback`（同时集成进`services/rag_gpu_server.py`的`RAG_MAX_GPU_UTIL_PCT`检查）。
+- **本地IDE接入指南（[docs/IDE_INTEGRATION.zh-CN.md](docs/IDE_INTEGRATION.zh-CN.md)）**：记录从笔记本通过受限SSH本地端口转发连接VS Code Continue、Cursor与Codex CLI的配置方法。
 - **RTX 4000 Ada 20GB实测报告（[docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md)）**：记录11个本地模型在空闲吞吐、200题RAG评测（含配对McNemar检验）、8段官方指南翻译以及4K任务争卡场景下的实测数据。
 
 ## RTX 4000 Ada 20GB实测摘要
@@ -98,6 +100,7 @@ uvicorn services.rag_gpu_server:app --host 127.0.0.1 --port 11436
 | 概览 | [README.md](README.md) | [README.zh-CN.md](README.zh-CN.md) |
 | 范围与边界 | [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md) | [docs/PROJECT_SCOPE.zh-CN.md](docs/PROJECT_SCOPE.zh-CN.md) |
 | 架构与显存预算 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md) |
+| IDE接入指南 | [docs/IDE_INTEGRATION.md](docs/IDE_INTEGRATION.md) | [docs/IDE_INTEGRATION.zh-CN.md](docs/IDE_INTEGRATION.zh-CN.md) |
 | RTX 4000 Ada 20GB实测 | [docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md) | 无 |
 | 进度与待办 | [TODO.md](TODO.md) | [TODO.zh-CN.md](TODO.zh-CN.md) |
 | 安全说明 | [SECURITY.md](SECURITY.md) | 无 |
