@@ -28,6 +28,8 @@ Three practical constraints shaped the setup:
 - **VRAM-guarded RAG embedding & reranker service (`services/rag_gpu_server.py`)**: FastAPI service on `127.0.0.1:11436` serving `/v1/embeddings` (`BAAI/bge-m3`), `/v1/rerank` (`BAAI/bge-reranker-v2-m3`), `/health`, and `/unload`. Before touching CUDA it checks free VRAM via `nvidia-smi`; if free VRAM is below `RAG_MIN_FREE_VRAM_MIB` (default 2800 MiB) or CUDA throws OOM, reranking falls back to a resident ONNX INT8 CPU engine (or PyTorch CPU), and loaded GPU models unload after 300 s idle. Supports optional `RAG_AUTH_TOKEN` / `RAG_AUTO_TOKEN=1` Bearer authentication on mutating/inference routes and an atomic `0600` discovery JSON (`RAG_DISCOVERY_FILE`) with `PID` liveness checks (`read_discovery_file()`).
 - **SQLite KB exporter (`scripts/export_sqlite_kb_to_markdown.py`)**: Exports curated Q&A, articles, FAQs, and chunked guides from SQLite into size-capped (~1.8 MB) Markdown files for Open WebUI RAG ingestion.
 - **Latency benchmark CLI (`scripts/benchmark_latency.py`)**: Sends repeated requests to any OpenAI-compatible `/v1/chat/completions` endpoint (with optional `--reasoning-effort`) and prints a Markdown latency/throughput table.
+- **GPU utilization gate (`scripts/gpu_utilization_gate.py`)**: Queries `nvidia-smi` for GPU utilization, free VRAM headroom, and active render/video processes (`blender`, `ffmpeg`, `comfyui`, `flashvsr`, `seedvr`), switching `route` to `"fallback"` when contended (and wired into `services/rag_gpu_server.py` via `RAG_MAX_GPU_UTIL_PCT`).
+- **IDE integration guide ([docs/IDE_INTEGRATION.md](docs/IDE_INTEGRATION.md))**: Step-by-step SSH port forwarding and OpenAI-compatible configuration for VS Code Continue, Cursor, and Codex CLI.
 - **Measured benchmarks ([docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md))**: 11 local models benchmarked on an RTX 4000 Ada 20 GB (idle throughput, 200-question RAG evaluation with paired McNemar tests, 8-paragraph translation accuracy, and GPU contention latency).
 
 ## Measured highlights (RTX 4000 Ada 20 GB)
@@ -100,6 +102,7 @@ uvicorn services.rag_gpu_server:app --host 127.0.0.1 --port 11436
 | Overview | [README.md](README.md) | [README.zh-CN.md](README.zh-CN.md) |
 | Scope & Boundaries | [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md) | [docs/PROJECT_SCOPE.zh-CN.md](docs/PROJECT_SCOPE.zh-CN.md) |
 | Architecture & VRAM Budget | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md) |
+| IDE Integration Guide | [docs/IDE_INTEGRATION.md](docs/IDE_INTEGRATION.md) | [docs/IDE_INTEGRATION.zh-CN.md](docs/IDE_INTEGRATION.zh-CN.md) |
 | RTX 4000 Ada 20 GB Benchmarks | [docs/benchmarks/rtx-4000-ada-20gb.md](docs/benchmarks/rtx-4000-ada-20gb.md) | N/A |
 | Progress & TODO | [TODO.md](TODO.md) | [TODO.zh-CN.md](TODO.zh-CN.md) |
 | Security Notes | [SECURITY.md](SECURITY.md) | N/A |
