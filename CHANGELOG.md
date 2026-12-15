@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-16
+
+- CI now type checks `scripts/` and `services/` with mypy 2.4.1 (`mypy.ini`, `check_untyped_defs`). No code changes were needed.
+- CI 新增 mypy 2.4.1 类型检查（`mypy.ini`，开启 `check_untyped_defs`），覆盖 `scripts/` 和 `services/`，现有代码无需改动。
+
 ## 2026-12-14
 
 - Added the localized Mermaid architecture diagram section (`## 架构`) to `README.zh-CN.md` for full structural parity with `README.md`.
