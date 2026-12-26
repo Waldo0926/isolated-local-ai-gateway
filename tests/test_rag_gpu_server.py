@@ -351,6 +351,47 @@ class TestRagGpuServer(unittest.TestCase):
         self.assertEqual(payload["device"], "cpu")
         self.assertEqual(payload["busy_processes"], ["blender"])
 
+    def test_warm_embedder_offloads_and_falls_back_to_cpu_when_gpu_busy(self) -> None:
+        fake_gpu = mock.MagicMock()
+        fake_cpu = mock.MagicMock()
+        fake_cpu.encode.return_value = [_FakeArray([0.3, 0.7])]
+        self.mod._embedder_gpu = fake_gpu
+
+        with (
+            mock.patch.object(self.mod, "_query_gpu_vram", return_value=(12000, "RTX 4000 Ada")),
+            mock.patch.object(self.mod, "_query_gpu_activity", return_value=(95, ("blender",))),
+            mock.patch.object(self.mod, "_get_embedder_cpu_locked", return_value=fake_cpu),
+        ):
+            res = self.mod.embeddings(self.mod.EmbedRequest(input="hello"))
+
+        self.assertEqual(res["device"], "cpu")
+        self.assertIsNone(self.mod._embedder_gpu)
+        fake_gpu.encode.assert_not_called()
+        fake_cpu.encode.assert_called_once()
+
+    def test_warm_reranker_offloads_and_falls_back_to_cpu_when_gpu_busy(self) -> None:
+        fake_gpu = mock.MagicMock()
+        fake_onnx = mock.MagicMock()
+        fake_onnx.predict.return_value = [0.25, 0.9]
+        self.mod._reranker_gpu = fake_gpu
+        self.mod._reranker_cpu_onnx = fake_onnx
+
+        with (
+            mock.patch.object(self.mod, "_query_gpu_vram", return_value=(12000, "RTX 4000 Ada")),
+            mock.patch.object(self.mod, "_query_gpu_activity", return_value=(40, ("/usr/bin/ffmpeg",))),
+        ):
+            health_payload = self.mod.health()
+            res = self.mod.rerank(
+                self.mod.RerankRequest(query="q", documents=["d0", "d1"])
+            )
+
+        self.assertEqual(health_payload["device"], "cpu")
+        self.assertEqual(res["device"], "cpu")
+        self.assertEqual(res["backend"], "onnx-int8")
+        self.assertIsNone(self.mod._reranker_gpu)
+        fake_gpu.predict.assert_not_called()
+        fake_onnx.predict.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -74,7 +74,7 @@ flowchart LR
 ## 快速开始
 
 ```bash
-# 1. 运行单元测试（覆盖知识库分片导出、压测脚本与RAG显存门控/CPU回退）
+# 1. 运行单元测试（覆盖知识库分片导出、压测脚本、GPU 忙碌度门禁与 RAG 显存门控/CPU 回退）
 python3 -m unittest discover -s tests -v
 
 # 2. 将SQLite知识库导出为分片Markdown

@@ -126,7 +126,7 @@ def evaluate_gpu_gate(
     max_gpu_util_pct: int = 70,
     min_free_vram_mib: int = 4096,
     heavy_processes: Sequence[str] = DEFAULT_HEAVY_PROCESSES,
-    primary_url: str = "http://127.0.0.1:11434/v1",
+    primary_url: str = "http://127.0.0.1:11435/v1",
     fallback_url: str = "",
 ) -> dict[str, Any]:
     """Decide whether real-time traffic should stay on local GPU or yield to fallback."""
@@ -178,7 +178,7 @@ def main() -> None:
         default=",".join(DEFAULT_HEAVY_PROCESSES),
         help="Comma-separated process substrings that trigger fallback routing",
     )
-    parser.add_argument("--primary-url", default="http://127.0.0.1:11434/v1")
+    parser.add_argument("--primary-url", default="http://127.0.0.1:11435/v1")
     parser.add_argument("--fallback-url", default="")
     parser.add_argument("--timeout", type=float, default=2.0)
     parser.add_argument("--format", choices=("json", "shell"), default="json")

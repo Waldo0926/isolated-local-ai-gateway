@@ -76,7 +76,7 @@ flowchart LR
 ## Quick start
 
 ```bash
-# 1. Run unit tests (KB exporter, latency benchmark CLI, and RAG VRAM guard / CPU fallback)
+# 1. Run unit tests (KB exporter, latency benchmark CLI, GPU utilization gate, and RAG VRAM guard / CPU fallback)
 python3 -m unittest discover -s tests -v
 
 # 2. Export a SQLite knowledge base into sharded Markdown files
