@@ -93,6 +93,19 @@ class TestGpuUtilizationGate(unittest.TestCase):
             parsed = json.loads(proc.stdout)
             self.assertIn(parsed["route"], ("local_gpu", "fallback"))
 
+    def test_default_primary_url_uses_isolated_port_11435(self) -> None:
+        clear_telemetry = GpuTelemetry(
+            available=True,
+            gpu_name="RTX 4000 Ada",
+            gpu_util_pct=5,
+            free_vram_mib=16000,
+            total_vram_mib=20475,
+            compute_processes=(),
+        )
+        decision = evaluate_gpu_gate(clear_telemetry)
+        self.assertTrue(decision["allow_local_gpu"])
+        self.assertEqual(decision["selected_base_url"], "http://127.0.0.1:11435/v1")
+
 
 if __name__ == "__main__":
     unittest.main()

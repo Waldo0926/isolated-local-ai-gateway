@@ -527,7 +527,7 @@ def health() -> dict[str, Any]:
     free_mib, gpu_name = _query_gpu_vram()
     util_pct, procs = _query_gpu_activity()
     gpu_clear, gate_reason = _gpu_is_clear(MIN_FREE_VRAM_MIB)
-    gpu_ready = _reranker_gpu is not None or gpu_clear
+    gpu_ready = gpu_clear
     return {
         "status": "ok",
         "device": "cuda" if gpu_ready else "cpu",
@@ -555,11 +555,14 @@ def embeddings(req: EmbedRequest) -> dict[str, Any]:
     texts = [req.input] if isinstance(req.input, str) else req.input
     device_used = "cpu"
     with _lock:
-        use_gpu = (
-            req.force_device != "cpu"
-            and (_embedder_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0])
-        )
-        if use_gpu:
+        gpu_clear = False
+        gate_reason = "forced_cpu"
+        if req.force_device != "cpu":
+            gpu_clear, gate_reason = _gpu_is_clear(MIN_FREE_VRAM_MIB)
+            if not gpu_clear and (_embedder_gpu is not None or _reranker_gpu is not None):
+                log.info("GPU contended (%s); offloading warm GPU models and falling back to CPU", gate_reason)
+                _unload_gpu_models_locked()
+        if gpu_clear:
             try:
                 model = _get_embedder_gpu_locked()
                 vecs = model.encode(
@@ -618,13 +621,10 @@ def rerank(req: RerankRequest) -> dict[str, Any]:
     device_used = "cpu"
     backend = "onnx-int8"
 
-    want_gpu = req.force_device != "cpu" and (
-        _reranker_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0]
-    )
-
-    if want_gpu:
+    if req.force_device != "cpu":
         with _lock:
-            if _reranker_gpu is not None or _gpu_is_clear(MIN_FREE_VRAM_MIB)[0]:
+            gpu_clear, gate_reason = _gpu_is_clear(MIN_FREE_VRAM_MIB)
+            if gpu_clear:
                 try:
                     model = _get_reranker_gpu_locked()
                     raw = model.predict(
@@ -639,6 +639,9 @@ def rerank(req: RerankRequest) -> dict[str, Any]:
                 except (torch.OutOfMemoryError, RuntimeError) as exc:
                     log.warning("CUDA rerank failed (%s); falling back to CPU", exc)
                     _unload_gpu_models_locked()
+            elif _embedder_gpu is not None or _reranker_gpu is not None:
+                log.info("GPU contended (%s); offloading warm GPU models and falling back to CPU", gate_reason)
+                _unload_gpu_models_locked()
 
     if scores is None:
         scores, backend = _rerank_cpu(req.query, req.documents)
